@@ -41,6 +41,7 @@ Write-Host "Compiling OfficeTab_App.exe with rustc..." -ForegroundColor Cyan
     -l kernel32 `
     -l shell32 `
     -l advapi32 `
+    -l ole32 `
     -o $OutExe `
     $SrcFile
 

@@ -323,6 +323,17 @@ extern "system" {
         pszFaceName: *const u16,
     ) -> HFONT;
 
+    pub fn RegCreateKeyExW(
+        hKey: isize,
+        lpSubKey: *const u16,
+        Reserved: DWORD,
+        lpClass: *mut u16,
+        dwOptions: DWORD,
+        samDesired: DWORD,
+        lpSecurityAttributes: *mut std::ffi::c_void,
+        phkResult: *mut isize,
+        lpdwDisposition: *mut DWORD,
+    ) -> i32;
     pub fn RegOpenKeyExW(hKey: isize, lpSubKey: *const u16, ulOptions: DWORD, samDesired: DWORD, phkResult: *mut isize) -> i32;
     pub fn RegQueryValueExW(hKey: isize, lpValueName: *const u16, lpReserved: *mut DWORD, lpType: *mut DWORD, lpData: *mut u8, lpcbData: *mut DWORD) -> i32;
     pub fn RegSetValueExW(hKey: isize, lpValueName: *const u16, Reserved: DWORD, dwType: DWORD, lpData: *const u8, cbData: DWORD) -> i32;

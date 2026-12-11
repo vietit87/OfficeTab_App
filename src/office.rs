@@ -39,6 +39,7 @@ pub struct TabItem {
     pub hwnd: HWND,
     pub title: String,
     pub full_title: String,
+    pub full_path: String,
     pub is_active: bool,
 }
 
@@ -101,10 +102,12 @@ unsafe extern "system" fn enum_office_windows_proc(hwnd: HWND, lparam: LPARAM) -
     if cls == ctx.kind.class_name() {
         let raw_title = get_window_title(hwnd);
         if !raw_title.is_empty() {
+            let clean = clean_office_title(&raw_title, ctx.kind);
             ctx.tabs.push(TabItem {
                 hwnd,
-                title: clean_office_title(&raw_title, ctx.kind),
+                title: clean,
                 full_title: raw_title,
+                full_path: String::new(),
                 is_active: hwnd == ctx.active_hwnd,
             });
         }
@@ -141,14 +144,142 @@ pub unsafe fn collect_tabs_for_window(
         }
     }
 
+    let rot_paths = get_rot_file_paths();
     let mut ordered_tabs = Vec::with_capacity(ctx.tabs.len());
     for &h in order.iter() {
         if let Some(t) = ctx.tabs.iter().find(|t| t.hwnd == h) {
-            ordered_tabs.push(t.clone());
+            let mut item = t.clone();
+            item.full_path = match_rot_path(&item.title, &rot_paths)
+                .unwrap_or_else(|| item.full_title.clone());
+            ordered_tabs.push(item);
         }
     }
 
     Some((kind, ordered_tabs))
+}
+
+fn match_rot_path(title: &str, rot_paths: &[String]) -> Option<String> {
+    let clean_name = title.split(" • ").next().unwrap_or(title).trim();
+    for p in rot_paths {
+        if let Some(fname) = p.rsplit(['\\', '/']).next() {
+            if fname.eq_ignore_ascii_case(clean_name) {
+                return Some(p.clone());
+            }
+            if let Some(stem) = fname.rsplit_once('.').map(|(s, _)| s) {
+                if stem.eq_ignore_ascii_case(clean_name) {
+                    return Some(p.clone());
+                }
+            }
+        }
+    }
+    None
+}
+
+#[repr(C)]
+struct IUnknownVtbl {
+    query_interface: usize,
+    add_ref: unsafe extern "system" fn(*mut std::ffi::c_void) -> u32,
+    release: unsafe extern "system" fn(*mut std::ffi::c_void) -> u32,
+}
+
+#[repr(C)]
+struct IRunningObjectTableVtbl {
+    base: IUnknownVtbl,
+    register: usize,
+    revoke: usize,
+    is_running: usize,
+    get_object: usize,
+    note_change_time: usize,
+    get_time_of_last_change: usize,
+    enum_running: unsafe extern "system" fn(*mut std::ffi::c_void, *mut *mut std::ffi::c_void) -> i32,
+}
+
+#[repr(C)]
+struct IEnumMonikerVtbl {
+    base: IUnknownVtbl,
+    next: unsafe extern "system" fn(*mut std::ffi::c_void, u32, *mut *mut std::ffi::c_void, *mut u32) -> i32,
+    skip: usize,
+    reset: usize,
+    clone: usize,
+}
+
+#[repr(C)]
+struct IMonikerVtbl {
+    base: IUnknownVtbl,
+    get_class_id: usize,
+    is_dirty: usize,
+    load: usize,
+    save: usize,
+    get_size_max: usize,
+    bind_to_object: usize,
+    bind_to_storage: usize,
+    reduce: usize,
+    compose_with: usize,
+    enum_monikers: usize,
+    is_equal: usize,
+    hash: usize,
+    is_running: usize,
+    get_time_of_last_change: usize,
+    inverse: usize,
+    common_prefix_with: usize,
+    relative_path_to: usize,
+    get_display_name: unsafe extern "system" fn(
+        *mut std::ffi::c_void,
+        *mut std::ffi::c_void,
+        *mut std::ffi::c_void,
+        *mut *mut u16,
+    ) -> i32,
+}
+
+extern "system" {
+    fn CoInitializeEx(pvReserved: *mut std::ffi::c_void, dwCoInit: u32) -> i32;
+    fn GetRunningObjectTable(reserved: u32, pprot: *mut *mut std::ffi::c_void) -> i32;
+    fn CreateBindCtx(reserved: u32, ppbc: *mut *mut std::ffi::c_void) -> i32;
+    fn CoTaskMemFree(pv: *mut std::ffi::c_void);
+}
+
+unsafe fn get_rot_file_paths() -> Vec<String> {
+    let mut paths = Vec::new();
+    let _ = CoInitializeEx(std::ptr::null_mut(), 2); // COINIT_APARTMENTTHREADED
+    let mut rot: *mut std::ffi::c_void = std::ptr::null_mut();
+    if GetRunningObjectTable(0, &mut rot) != 0 || rot.is_null() {
+        return paths;
+    }
+    let rot_vtbl = &*(*(rot as *const *const IRunningObjectTableVtbl));
+    let mut enum_mk: *mut std::ffi::c_void = std::ptr::null_mut();
+    if (rot_vtbl.enum_running)(rot, &mut enum_mk) == 0 && !enum_mk.is_null() {
+        let enum_vtbl = &*(*(enum_mk as *const *const IEnumMonikerVtbl));
+        let mut bctx: *mut std::ffi::c_void = std::ptr::null_mut();
+        let _ = CreateBindCtx(0, &mut bctx);
+        if !bctx.is_null() {
+            loop {
+                let mut mk: *mut std::ffi::c_void = std::ptr::null_mut();
+                let mut fetched: u32 = 0;
+                if (enum_vtbl.next)(enum_mk, 1, &mut mk, &mut fetched) != 0 || fetched == 0 || mk.is_null() {
+                    break;
+                }
+                let mk_vtbl = &*(*(mk as *const *const IMonikerVtbl));
+                let mut name_ptr: *mut u16 = std::ptr::null_mut();
+                if (mk_vtbl.get_display_name)(mk, bctx, std::ptr::null_mut(), &mut name_ptr) == 0 && !name_ptr.is_null() {
+                    let mut len = 0usize;
+                    while *name_ptr.add(len) != 0 {
+                        len += 1;
+                    }
+                    let s = String::from_utf16_lossy(std::slice::from_raw_parts(name_ptr, len));
+                    if s.contains('\\') || s.contains('/') {
+                        paths.push(s);
+                    }
+                    CoTaskMemFree(name_ptr as *mut std::ffi::c_void);
+                }
+                (mk_vtbl.base.release)(mk);
+            }
+            let bctx_vtbl = &*(*(bctx as *const *const IUnknownVtbl));
+            (bctx_vtbl.release)(bctx);
+        }
+        (enum_vtbl.base.release)(enum_mk);
+    }
+    (rot_vtbl.base.release)(rot);
+    paths
 }
 
 pub unsafe fn activate_tab(hwnd: HWND) {

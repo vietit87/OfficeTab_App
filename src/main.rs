@@ -131,7 +131,7 @@ unsafe fn show_tooltip_for_tab(st: &mut AppState, idx: usize) {
         return;
     }
     let tab = &st.tabs[idx];
-    let text = format!("{}\n{}", tab.title, tab.full_title);
+    let text = format!("{}\n{}", tab.title, tab.full_path);
     let wtext = to_wstring(&text);
 
     let hdc = BeginPaint(st.hwnd_tip, &mut std::mem::zeroed());
@@ -162,6 +162,48 @@ unsafe fn show_tooltip_for_tab(st: &mut AppState, idx: usize) {
         SWP_NOACTIVATE | SWP_SHOWWINDOW,
     );
     InvalidateRect(st.hwnd_tip, null_mut(), FALSE);
+}
+
+const REG_DWORD: DWORD = 4;
+
+unsafe fn load_settings() -> (PositionMode, bool, Lang) {
+    let subkey = to_wstring("Software\\OfficeTab_App");
+    let mut hkey: isize = 0;
+    let mut pos = PositionMode::OverlayTitle;
+    let mut trans = false;
+    let mut lang = Lang::Vi;
+    if RegOpenKeyExW(HKEY_CURRENT_USER, subkey.as_ptr(), 0, KEY_READ, &mut hkey) == 0 {
+        let mut val: DWORD = 0;
+        let mut sz: DWORD = std::mem::size_of::<DWORD>() as DWORD;
+        if RegQueryValueExW(hkey, to_wstring("PositionMode").as_ptr(), null_mut(), null_mut(), &mut val as *mut DWORD as *mut u8, &mut sz) == 0 && val == 1 {
+            pos = PositionMode::PushDown;
+        }
+        sz = std::mem::size_of::<DWORD>() as DWORD;
+        if RegQueryValueExW(hkey, to_wstring("TransparentMode").as_ptr(), null_mut(), null_mut(), &mut val as *mut DWORD as *mut u8, &mut sz) == 0 && val == 1 {
+            trans = true;
+        }
+        sz = std::mem::size_of::<DWORD>() as DWORD;
+        if RegQueryValueExW(hkey, to_wstring("Lang").as_ptr(), null_mut(), null_mut(), &mut val as *mut DWORD as *mut u8, &mut sz) == 0 && val == 1 {
+            lang = Lang::En;
+        }
+        RegCloseKey(hkey);
+    }
+    (pos, trans, lang)
+}
+
+unsafe fn save_settings(st: &AppState) {
+    let subkey = to_wstring("Software\\OfficeTab_App");
+    let mut hkey: isize = 0;
+    if RegCreateKeyExW(HKEY_CURRENT_USER, subkey.as_ptr(), 0, null_mut(), 0, KEY_WRITE, null_mut(), &mut hkey, null_mut()) == 0 {
+        let pos: DWORD = if st.pos_mode == PositionMode::PushDown { 1 } else { 0 };
+        let trans: DWORD = if st.transparent_mode { 1 } else { 0 };
+        let lang: DWORD = if st.lang == Lang::En { 1 } else { 0 };
+        let sz = std::mem::size_of::<DWORD>() as DWORD;
+        RegSetValueExW(hkey, to_wstring("PositionMode").as_ptr(), 0, REG_DWORD, &pos as *const DWORD as *const u8, sz);
+        RegSetValueExW(hkey, to_wstring("TransparentMode").as_ptr(), 0, REG_DWORD, &trans as *const DWORD as *const u8, sz);
+        RegSetValueExW(hkey, to_wstring("Lang").as_ptr(), 0, REG_DWORD, &lang as *const DWORD as *const u8, sz);
+        RegCloseKey(hkey);
+    }
 }
 
 unsafe fn is_startup_enabled() -> bool {
@@ -535,7 +577,7 @@ unsafe fn paint_tooltip(hwnd: HWND) {
     if let Some(idx) = st.tip_tab {
         if idx < st.tabs.len() {
             let tab = &st.tabs[idx];
-            let text = format!("{}\n{}", tab.title, tab.full_title);
+            let text = format!("{}\n{}", tab.title, tab.full_path);
             let wtext = to_wstring(&text);
             SetBkMode(hdc, TRANSPARENT);
             SetTextColor(hdc, fg);
@@ -683,14 +725,17 @@ unsafe fn show_context_menu(hwnd: HWND, tab_idx: Option<usize>) {
         ID_POS_OVERLAY => {
             st.pos_mode = PositionMode::OverlayTitle;
             st.pushed_hwnds.clear();
+            save_settings(st);
             sync_with_foreground();
         }
         ID_POS_PUSHDOWN => {
             st.pos_mode = PositionMode::PushDown;
+            save_settings(st);
             sync_with_foreground();
         }
         ID_CTX_TRANSPARENT => {
             st.transparent_mode = !st.transparent_mode;
+            save_settings(st);
             update_transparency(st);
         }
         ID_CTX_TRIM_RAM => {
@@ -698,6 +743,7 @@ unsafe fn show_context_menu(hwnd: HWND, tab_idx: Option<usize>) {
         }
         ID_LANG_TOGGLE => {
             st.lang = if st.lang == Lang::Vi { Lang::En } else { Lang::Vi };
+            save_settings(st);
         }
         ID_STARTUP_TOGGLE => {
             toggle_startup();
@@ -1048,6 +1094,8 @@ fn main() {
             -12, 0, 0, 0, FW_SEMIBOLD, 0, 0, 0, 1, 0, 0, CLEARTYPE_QUALITY, 0, font_face.as_ptr(),
         );
 
+        let (saved_pos, saved_trans, saved_lang) = load_settings();
+
         STATE = Some(AppState {
             hwnd_bar: hwnd,
             hwnd_tip,
@@ -1061,17 +1109,18 @@ fn main() {
             hover_close: None,
             visible: false,
             dark_mode: is_system_dark_mode(),
-            pos_mode: PositionMode::OverlayTitle,
+            pos_mode: saved_pos,
             pushed_hwnds: Vec::new(),
             drag_idx: None,
             drag_start_x: 0,
             is_dragging: false,
             tip_tab: None,
-            transparent_mode: false,
+            transparent_mode: saved_trans,
             mouse_inside: false,
-            lang: Lang::Vi,
+            lang: saved_lang,
         });
-        SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
+        let init_alpha: u8 = if saved_trans { 128 } else { 255 };
+        SetLayeredWindowAttributes(hwnd, 0, init_alpha, LWA_ALPHA);
 
         let mut nid = std::mem::zeroed::<NOTIFYICONDATAW>();
         nid.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as DWORD;
