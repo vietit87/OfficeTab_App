@@ -1,5 +1,7 @@
 # OfficeTab_App
 
+<img width="1746" height="255" alt="image" src="https://github.com/user-attachments/assets/176aa4fc-4433-475c-957a-c7bb5b2225fb" />
+
 Thanh Tab Bar siêu nhẹ dành cho **Microsoft Word, Excel, PowerPoint** (Office 2019+ & Microsoft 365), viết bằng **Rust + Win32 API thuần**.
 
 ### Điểm nổi bật
