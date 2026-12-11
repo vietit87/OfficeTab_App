@@ -6,7 +6,7 @@ Thanh Tab Bar siêu nhẹ dành cho **Microsoft Word, Excel, PowerPoint** (Offic
 
 ### Điểm nổi bật
 - **Không phải Add-in:** Chạy độc lập bên ngoài, không can thiệp vào tiến trình Office nên **không gây treo hay lỗi Office**.
-- **Siêu nhẹ:** Dung lượng chỉ ~126 KB, tiêu tốn **< 10 MB RAM** khi hoạt động.
+- **Siêu nhẹ:** Dung lượng chỉ ~126 KB, tiêu tốn **< 10 MB RAM** khi hoạt động, nếu sử dụng kiểu thông thường mở 1 vài tab thì dưới 2MB.
 - **2 chế độ vị trí (click phải thanh tab để chọn):**
   - Ngang mép trên thanh Title Office.
   - Nằm trên cùng và tự động đẩy khung cửa sổ Office xuống.
