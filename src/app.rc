@@ -1,8 +1,8 @@
 1 ICON "OfficeTab_App.ico"
 
 1 VERSIONINFO
-FILEVERSION     1,0,0,0
-PRODUCTVERSION  1,0,0,0
+FILEVERSION     1,0,2,0
+PRODUCTVERSION  1,0,2,0
 FILEFLAGSMASK   0x3fL
 FILEFLAGS       0x0L
 FILEOS          0x40004L
@@ -15,12 +15,12 @@ BEGIN
         BEGIN
             VALUE "CompanyName",      "Le Quoc Viet"
             VALUE "FileDescription",  "OfficeTab_App - Lightweight Tab Bar for Microsoft Office"
-            VALUE "FileVersion",      "1.0.0.0"
+            VALUE "FileVersion",      "1.0.2.0"
             VALUE "InternalName",     "OfficeTab_App"
             VALUE "LegalCopyright",   "Copyright (C) 2026 Le Quoc Viet"
             VALUE "OriginalFilename", "OfficeTab_App.exe"
             VALUE "ProductName",      "OfficeTab_App"
-            VALUE "ProductVersion",   "1.0.0.0"
+            VALUE "ProductVersion",   "1.0.2.0"
         END
     END
     BLOCK "VarFileInfo"

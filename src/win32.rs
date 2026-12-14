@@ -53,6 +53,9 @@ pub const WM_CLOSE: UINT = 0x0010;
 pub const WM_ERASEBKGND: UINT = 0x0014;
 pub const WM_CANCELMODE: UINT = 0x001F;
 pub const WM_TIMER: UINT = 0x0113;
+pub const WM_SYSCOMMAND: UINT = 0x0112;
+pub const SC_CLOSE: WPARAM = 0xF060;
+pub const GW_OWNER: UINT = 4;
 pub const WM_COMMAND: UINT = 0x0111;
 pub const WM_MOUSEMOVE: UINT = 0x0200;
 pub const WM_LBUTTONDOWN: UINT = 0x0201;
@@ -91,6 +94,7 @@ pub const DT_VCENTER: UINT = 0x00000004;
 pub const DT_WORDBREAK: UINT = 0x00000010;
 pub const DT_SINGLELINE: UINT = 0x00000020;
 pub const DT_CALCRECT: UINT = 0x00000400;
+pub const DT_EDITCONTROL: UINT = 0x00002000;
 pub const DT_END_ELLIPSIS: UINT = 0x00008000;
 pub const CLEARTYPE_QUALITY: DWORD = 5;
 pub const FW_NORMAL: i32 = 400;
@@ -259,6 +263,9 @@ extern "system" {
     pub fn GetWindowRect(hWnd: HWND, lpRect: *mut RECT) -> BOOL;
     pub fn GetForegroundWindow() -> HWND;
     pub fn SetForegroundWindow(hWnd: HWND) -> BOOL;
+    pub fn BringWindowToTop(hWnd: HWND) -> BOOL;
+    pub fn GetWindow(hWnd: HWND, uCmd: UINT) -> HWND;
+    pub fn GetParent(hWnd: HWND) -> HWND;
     pub fn IsWindow(hWnd: HWND) -> BOOL;
     pub fn IsWindowVisible(hWnd: HWND) -> BOOL;
     pub fn IsIconic(hWnd: HWND) -> BOOL;
@@ -296,6 +303,8 @@ extern "system" {
 
     pub fn BeginPaint(hWnd: HWND, lpPaint: *mut PAINTSTRUCT) -> HDC;
     pub fn EndPaint(hWnd: HWND, lpPaint: *const PAINTSTRUCT) -> BOOL;
+    pub fn GetDC(hWnd: HWND) -> HDC;
+    pub fn ReleaseDC(hWnd: HWND, hDC: HDC) -> i32;
     pub fn CreateSolidBrush(color: COLORREF) -> HBRUSH;
     pub fn CreatePen(iStyle: i32, cWidth: i32, color: COLORREF) -> HPEN;
     pub fn FillRect(hDC: HDC, lprc: *const RECT, hbr: HBRUSH) -> i32;
@@ -338,6 +347,26 @@ extern "system" {
     pub fn RegQueryValueExW(hKey: isize, lpValueName: *const u16, lpReserved: *mut DWORD, lpType: *mut DWORD, lpData: *mut u8, lpcbData: *mut DWORD) -> i32;
     pub fn RegSetValueExW(hKey: isize, lpValueName: *const u16, Reserved: DWORD, dwType: DWORD, lpData: *const u8, cbData: DWORD) -> i32;
     pub fn RegDeleteValueW(hKey: isize, lpValueName: *const u16) -> i32;
+    pub fn RegEnumKeyExW(
+        hKey: isize,
+        dwIndex: DWORD,
+        lpName: *mut u16,
+        lpcchName: *mut DWORD,
+        lpReserved: *mut DWORD,
+        lpClass: *mut u16,
+        lpcchClass: *mut DWORD,
+        lpftLastWriteTime: *mut std::ffi::c_void,
+    ) -> i32;
+    pub fn RegEnumValueW(
+        hKey: isize,
+        dwIndex: DWORD,
+        lpValueName: *mut u16,
+        lpcchValueName: *mut DWORD,
+        lpReserved: *mut DWORD,
+        lpType: *mut DWORD,
+        lpData: *mut u8,
+        lpcbData: *mut DWORD,
+    ) -> i32;
     pub fn RegCloseKey(hKey: isize) -> i32;
     pub fn GetModuleFileNameW(hModule: HMODULE, lpFilename: *mut u16, nSize: DWORD) -> DWORD;
     pub fn SetLayeredWindowAttributes(hwnd: HWND, crKey: COLORREF, bAlpha: u8, dwFlags: DWORD) -> BOOL;

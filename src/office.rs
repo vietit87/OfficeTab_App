@@ -101,16 +101,14 @@ unsafe extern "system" fn enum_office_windows_proc(hwnd: HWND, lparam: LPARAM) -
     let cls = get_window_class(hwnd);
     if cls == ctx.kind.class_name() {
         let raw_title = get_window_title(hwnd);
-        if !raw_title.is_empty() {
-            let clean = clean_office_title(&raw_title, ctx.kind);
-            ctx.tabs.push(TabItem {
-                hwnd,
-                title: clean,
-                full_title: raw_title,
-                full_path: String::new(),
-                is_active: hwnd == ctx.active_hwnd,
-            });
-        }
+        let clean = clean_office_title(&raw_title, ctx.kind);
+        ctx.tabs.push(TabItem {
+            hwnd,
+            title: clean,
+            full_title: if raw_title.is_empty() { clean_office_title("", ctx.kind) } else { raw_title },
+            full_path: String::new(),
+            is_active: hwnd == ctx.active_hwnd,
+        });
     }
     TRUE
 }
@@ -144,22 +142,101 @@ pub unsafe fn collect_tabs_for_window(
         }
     }
 
-    let rot_paths = get_rot_file_paths();
     let mut ordered_tabs = Vec::with_capacity(ctx.tabs.len());
     for &h in order.iter() {
         if let Some(t) = ctx.tabs.iter().find(|t| t.hwnd == h) {
-            let mut item = t.clone();
-            item.full_path = match_rot_path(&item.title, &rot_paths)
-                .unwrap_or_else(|| item.full_title.clone());
-            ordered_tabs.push(item);
+            ordered_tabs.push(t.clone());
         }
     }
 
     Some((kind, ordered_tabs))
 }
 
+pub unsafe fn resolve_tab_full_path(title: &str, fallback: &str) -> String {
+    let mru_paths = get_office_mru_paths();
+    if let Some(p) = match_rot_path(title, &mru_paths) {
+        return p;
+    }
+    let rot_paths = get_rot_file_paths();
+    match_rot_path(title, &rot_paths).unwrap_or_else(|| fallback.to_string())
+}
+
+unsafe fn get_office_mru_paths() -> Vec<String> {
+    let mut paths = Vec::new();
+    for app in ["Excel", "Word", "PowerPoint"] {
+        let base_sub = to_wstring(&format!("Software\\Microsoft\\Office\\16.0\\{}\\User MRU", app));
+        let mut hbase: isize = 0;
+        if RegOpenKeyExW(HKEY_CURRENT_USER, base_sub.as_ptr(), 0, KEY_READ, &mut hbase) != 0 {
+            continue;
+        }
+        let mut idx: DWORD = 0;
+        loop {
+            let mut name_buf = [0u16; 256];
+            let mut name_len: DWORD = 256;
+            if RegEnumKeyExW(
+                hbase,
+                idx,
+                name_buf.as_mut_ptr(),
+                &mut name_len,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            ) != 0
+            {
+                break;
+            }
+            idx += 1;
+            let profile = String::from_utf16_lossy(&name_buf[..name_len as usize]);
+            let mru_sub = to_wstring(&format!(
+                "Software\\Microsoft\\Office\\16.0\\{}\\User MRU\\{}\\File MRU",
+                app, profile
+            ));
+            let mut hmru: isize = 0;
+            if RegOpenKeyExW(HKEY_CURRENT_USER, mru_sub.as_ptr(), 0, KEY_READ, &mut hmru) == 0 {
+                let mut vidx: DWORD = 0;
+                loop {
+                    let mut vname = [0u16; 128];
+                    let mut vname_len: DWORD = 128;
+                    let mut vtype: DWORD = 0;
+                    let mut data = [0u16; 1024];
+                    let mut data_bytes: DWORD = 2048;
+                    if RegEnumValueW(
+                        hmru,
+                        vidx,
+                        vname.as_mut_ptr(),
+                        &mut vname_len,
+                        std::ptr::null_mut(),
+                        &mut vtype,
+                        data.as_mut_ptr() as *mut u8,
+                        &mut data_bytes,
+                    ) != 0
+                    {
+                        break;
+                    }
+                    vidx += 1;
+                    if vtype == REG_SZ && data_bytes >= 2 {
+                        let chars = (data_bytes as usize / 2).saturating_sub(1);
+                        let val = String::from_utf16_lossy(&data[..chars]);
+                        if let Some(pos) = val.find('*') {
+                            let p = val[pos + 1..].trim();
+                            if p.contains('\\') || p.contains('/') {
+                                paths.push(p.to_string());
+                            }
+                        }
+                    }
+                }
+                RegCloseKey(hmru);
+            }
+        }
+        RegCloseKey(hbase);
+    }
+    paths
+}
+
 fn match_rot_path(title: &str, rot_paths: &[String]) -> Option<String> {
-    let clean_name = title.split(" • ").next().unwrap_or(title).trim();
+    let mut clean_name = title.split(" • ").next().unwrap_or(title).trim();
+    clean_name = clean_name.split(" [").next().unwrap_or(clean_name).trim();
     for p in rot_paths {
         if let Some(fname) = p.rsplit(['\\', '/']).next() {
             if fname.eq_ignore_ascii_case(clean_name) {
@@ -292,8 +369,34 @@ pub unsafe fn activate_tab(hwnd: HWND) {
     SetForegroundWindow(hwnd);
 }
 
+pub unsafe fn resolve_office_owner(hwnd: HWND) -> Option<(HWND, OfficeKind)> {
+    let mut cur = hwnd;
+    for _ in 0..8 {
+        if cur.is_null() || IsWindow(cur) == 0 {
+            break;
+        }
+        let cls = get_window_class(cur);
+        if let Some(kind) = OfficeKind::from_class_name(&cls) {
+            return Some((cur, kind));
+        }
+        let owner = GetWindow(cur, GW_OWNER);
+        if !owner.is_null() && owner != cur {
+            cur = owner;
+            continue;
+        }
+        let parent = GetParent(cur);
+        if !parent.is_null() && parent != cur {
+            cur = parent;
+            continue;
+        }
+        break;
+    }
+    None
+}
+
 pub unsafe fn close_tab(hwnd: HWND) {
     if IsWindow(hwnd) != 0 {
-        PostMessageW(hwnd, WM_CLOSE, 0, 0);
+        activate_tab(hwnd);
+        PostMessageW(hwnd, WM_SYSCOMMAND, SC_CLOSE, 0);
     }
 }

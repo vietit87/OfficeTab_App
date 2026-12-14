@@ -58,6 +58,7 @@ struct AppState {
     drag_start_x: i32,
     is_dragging: bool,
     tip_tab: Option<usize>,
+    tip_text: String,
     transparent_mode: bool,
     mouse_inside: bool,
     lang: Lang,
@@ -130,23 +131,27 @@ unsafe fn show_tooltip_for_tab(st: &mut AppState, idx: usize) {
     if idx >= st.tabs.len() || st.hwnd_tip.is_null() {
         return;
     }
-    let tab = &st.tabs[idx];
+    let tab = &mut st.tabs[idx];
+    if tab.full_path.is_empty() {
+        tab.full_path = office::resolve_tab_full_path(&tab.title, &tab.full_title);
+    }
     let text = format!("{}\n{}", tab.title, tab.full_path);
+    st.tip_text = text.clone();
     let wtext = to_wstring(&text);
 
-    let hdc = BeginPaint(st.hwnd_tip, &mut std::mem::zeroed());
+    let hdc = GetDC(st.hwnd_tip);
     let old_font = SelectObject(hdc, st.hfont);
     let mut calc_rc = RECT {
         left: 0,
         top: 0,
-        right: 340,
+        right: 360,
         bottom: 0,
     };
-    DrawTextW(hdc, wtext.as_ptr(), -1, &mut calc_rc, DT_LEFT | DT_WORDBREAK | DT_CALCRECT);
+    DrawTextW(hdc, wtext.as_ptr(), -1, &mut calc_rc, DT_LEFT | DT_WORDBREAK | DT_EDITCONTROL | DT_CALCRECT);
     SelectObject(hdc, old_font);
-    EndPaint(st.hwnd_tip, &std::mem::zeroed());
+    ReleaseDC(st.hwnd_tip, hdc);
 
-    let tip_w = (calc_rc.right - calc_rc.left + 16).clamp(160, 360);
+    let tip_w = (calc_rc.right - calc_rc.left + 16).clamp(180, 380);
     let tip_h = (calc_rc.bottom - calc_rc.top + 12).max(36);
 
     let mut pt = POINT::default();
@@ -326,9 +331,8 @@ unsafe fn sync_with_foreground() {
         return;
     }
 
-    let cls = office::get_window_class(fg);
-    let kind = match OfficeKind::from_class_name(&cls) {
-        Some(k) => k,
+    let (office_hwnd, kind) = match office::resolve_office_owner(fg) {
+        Some(pair) => pair,
         None => {
             PostMessageW(st.hwnd_bar, WM_CANCELMODE, 0, 0);
             hide_bar(st);
@@ -337,19 +341,19 @@ unsafe fn sync_with_foreground() {
     };
 
     let kidx = kind_index(kind);
-    if let Some((kind, tabs)) = collect_tabs_for_window(fg, &mut st.tab_orders[kidx]) {
-        if IsIconic(fg) != 0 {
+    if let Some((kind, tabs)) = collect_tabs_for_window(office_hwnd, &mut st.tab_orders[kidx]) {
+        if IsIconic(office_hwnd) != 0 {
             hide_bar(st);
             return;
         }
 
         let mut rc = RECT::default();
-        if GetWindowRect(fg, &mut rc) == 0 {
+        if GetWindowRect(office_hwnd, &mut rc) == 0 {
             hide_bar(st);
             return;
         }
 
-        ensure_office_pushed(st, fg, &mut rc);
+        ensure_office_pushed(st, office_hwnd, &mut rc);
 
         let win_w = rc.right - rc.left;
         let win_h = rc.bottom - rc.top;
@@ -369,7 +373,7 @@ unsafe fn sync_with_foreground() {
 
         st.kind = Some(kind);
         st.tabs = tabs;
-        st.active_office_hwnd = fg;
+        st.active_office_hwnd = office_hwnd;
         st.visible = true;
 
         SetWindowPos(
@@ -381,6 +385,9 @@ unsafe fn sync_with_foreground() {
             TAB_BAR_HEIGHT,
             SWP_NOACTIVATE | SWP_SHOWWINDOW,
         );
+        if fg != office_hwnd {
+            BringWindowToTop(fg);
+        }
         InvalidateRect(st.hwnd_bar, null_mut(), FALSE);
     } else {
         hide_bar(st);
@@ -400,12 +407,15 @@ unsafe fn hide_bar(st: &mut AppState) {
 unsafe extern "system" fn win_event_proc(
     _hook: HWINEVENTHOOK,
     _event: DWORD,
-    _hwnd: HWND,
-    _id_object: i32,
+    hwnd: HWND,
+    id_object: i32,
     _id_child: i32,
     _id_event_thread: DWORD,
     _dwms_event_time: DWORD,
 ) {
+    if id_object != 0 || hwnd.is_null() {
+        return;
+    }
     sync_with_foreground();
 }
 
@@ -574,23 +584,19 @@ unsafe fn paint_tooltip(hwnd: HWND) {
     SelectObject(hdc, old_pen);
     DeleteObject(pen);
 
-    if let Some(idx) = st.tip_tab {
-        if idx < st.tabs.len() {
-            let tab = &st.tabs[idx];
-            let text = format!("{}\n{}", tab.title, tab.full_path);
-            let wtext = to_wstring(&text);
-            SetBkMode(hdc, TRANSPARENT);
-            SetTextColor(hdc, fg);
-            let old_font = SelectObject(hdc, st.hfont);
-            let mut trc = RECT {
-                left: 8,
-                top: 6,
-                right: w - 8,
-                bottom: h - 6,
-            };
-            DrawTextW(hdc, wtext.as_ptr(), -1, &mut trc, DT_LEFT | DT_WORDBREAK);
-            SelectObject(hdc, old_font);
-        }
+    if !st.tip_text.is_empty() {
+        let wtext = to_wstring(&st.tip_text);
+        SetBkMode(hdc, TRANSPARENT);
+        SetTextColor(hdc, fg);
+        let old_font = SelectObject(hdc, st.hfont);
+        let mut trc = RECT {
+            left: 8,
+            top: 6,
+            right: w - 8,
+            bottom: h - 6,
+        };
+        DrawTextW(hdc, wtext.as_ptr(), -1, &mut trc, DT_LEFT | DT_WORDBREAK | DT_EDITCONTROL);
+        SelectObject(hdc, old_font);
     }
 
     EndPaint(hwnd, &ps);
@@ -1115,6 +1121,7 @@ fn main() {
             drag_start_x: 0,
             is_dragging: false,
             tip_tab: None,
+            tip_text: String::new(),
             transparent_mode: saved_trans,
             mouse_inside: false,
             lang: saved_lang,
