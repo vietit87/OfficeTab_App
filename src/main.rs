@@ -24,8 +24,16 @@ const ID_CTX_TRANSPARENT: usize = 2012;
 const ID_CTX_TRIM_RAM: usize = 2013;
 const ID_LANG_TOGGLE: usize = 2014;
 const ID_STARTUP_TOGGLE: usize = 2015;
+const ID_CTX_THEME_TOGGLE: usize = 2016;
 const TIMER_SYNC_ID: usize = 1;
 const TIMER_TOOLTIP_ID: usize = 2;
+
+#[derive(Copy, Clone, PartialEq, Eq)]
+enum ThemeMode {
+    Auto,
+    Dark,
+    Light,
+}
 
 #[derive(Copy, Clone, PartialEq, Eq)]
 enum Lang {
@@ -48,6 +56,8 @@ struct AppState {
     tab_orders: [Vec<HWND>; 3],
     kind: Option<OfficeKind>,
     active_office_hwnd: HWND,
+    last_active_hwnd: [HWND; 3],
+    was_away: bool,
     hover_tab: Option<usize>,
     hover_close: Option<usize>,
     visible: bool,
@@ -62,6 +72,7 @@ struct AppState {
     transparent_mode: bool,
     mouse_inside: bool,
     lang: Lang,
+    theme_mode: ThemeMode,
 }
 
 static mut STATE: Option<AppState> = None;
@@ -171,12 +182,21 @@ unsafe fn show_tooltip_for_tab(st: &mut AppState, idx: usize) {
 
 const REG_DWORD: DWORD = 4;
 
-unsafe fn load_settings() -> (PositionMode, bool, Lang) {
+unsafe fn resolve_dark_mode(mode: ThemeMode) -> bool {
+    match mode {
+        ThemeMode::Dark => true,
+        ThemeMode::Light => false,
+        ThemeMode::Auto => is_office_dark_mode().unwrap_or_else(|| is_system_dark_mode()),
+    }
+}
+
+unsafe fn load_settings() -> (PositionMode, bool, Lang, ThemeMode) {
     let subkey = to_wstring("Software\\OfficeTab_App");
     let mut hkey: isize = 0;
     let mut pos = PositionMode::OverlayTitle;
     let mut trans = false;
     let mut lang = Lang::Vi;
+    let mut theme = ThemeMode::Auto;
     if RegOpenKeyExW(HKEY_CURRENT_USER, subkey.as_ptr(), 0, KEY_READ, &mut hkey) == 0 {
         let mut val: DWORD = 0;
         let mut sz: DWORD = std::mem::size_of::<DWORD>() as DWORD;
@@ -191,9 +211,17 @@ unsafe fn load_settings() -> (PositionMode, bool, Lang) {
         if RegQueryValueExW(hkey, to_wstring("Lang").as_ptr(), null_mut(), null_mut(), &mut val as *mut DWORD as *mut u8, &mut sz) == 0 && val == 1 {
             lang = Lang::En;
         }
+        sz = std::mem::size_of::<DWORD>() as DWORD;
+        if RegQueryValueExW(hkey, to_wstring("ThemeMode").as_ptr(), null_mut(), null_mut(), &mut val as *mut DWORD as *mut u8, &mut sz) == 0 {
+            theme = match val {
+                1 => ThemeMode::Dark,
+                2 => ThemeMode::Light,
+                _ => ThemeMode::Auto,
+            };
+        }
         RegCloseKey(hkey);
     }
-    (pos, trans, lang)
+    (pos, trans, lang, theme)
 }
 
 unsafe fn save_settings(st: &AppState) {
@@ -203,10 +231,16 @@ unsafe fn save_settings(st: &AppState) {
         let pos: DWORD = if st.pos_mode == PositionMode::PushDown { 1 } else { 0 };
         let trans: DWORD = if st.transparent_mode { 1 } else { 0 };
         let lang: DWORD = if st.lang == Lang::En { 1 } else { 0 };
+        let theme: DWORD = match st.theme_mode {
+            ThemeMode::Auto => 0,
+            ThemeMode::Dark => 1,
+            ThemeMode::Light => 2,
+        };
         let sz = std::mem::size_of::<DWORD>() as DWORD;
         RegSetValueExW(hkey, to_wstring("PositionMode").as_ptr(), 0, REG_DWORD, &pos as *const DWORD as *const u8, sz);
         RegSetValueExW(hkey, to_wstring("TransparentMode").as_ptr(), 0, REG_DWORD, &trans as *const DWORD as *const u8, sz);
         RegSetValueExW(hkey, to_wstring("Lang").as_ptr(), 0, REG_DWORD, &lang as *const DWORD as *const u8, sz);
+        RegSetValueExW(hkey, to_wstring("ThemeMode").as_ptr(), 0, REG_DWORD, &theme as *const DWORD as *const u8, sz);
         RegCloseKey(hkey);
     }
 }
@@ -324,7 +358,7 @@ unsafe fn ensure_office_pushed(st: &mut AppState, fg: HWND, rc: &mut RECT) {
 
 unsafe fn sync_with_foreground() {
     let st = get_state();
-    st.dark_mode = is_system_dark_mode();
+    st.dark_mode = resolve_dark_mode(st.theme_mode);
     let fg = GetForegroundWindow();
 
     if fg == st.hwnd_bar || fg == st.hwnd_tip {
@@ -334,6 +368,7 @@ unsafe fn sync_with_foreground() {
     let (office_hwnd, kind) = match office::resolve_office_owner(fg) {
         Some(pair) => pair,
         None => {
+            st.was_away = true;
             PostMessageW(st.hwnd_bar, WM_CANCELMODE, 0, 0);
             hide_bar(st);
             return;
@@ -341,6 +376,18 @@ unsafe fn sync_with_foreground() {
     };
 
     let kidx = kind_index(kind);
+    if st.was_away {
+        st.was_away = false;
+        let saved = st.last_active_hwnd[kidx];
+        if !saved.is_null() && saved != office_hwnd && IsWindow(saved) != 0 && IsIconic(saved) == 0 {
+            activate_tab(saved);
+            return;
+        }
+    }
+    if IsIconic(office_hwnd) == 0 {
+        st.last_active_hwnd[kidx] = office_hwnd;
+    }
+
     if let Some((kind, tabs)) = collect_tabs_for_window(office_hwnd, &mut st.tab_orders[kidx]) {
         if IsIconic(office_hwnd) != 0 {
             hide_bar(st);
@@ -659,6 +706,14 @@ unsafe fn show_context_menu(hwnd: HWND, tab_idx: Option<usize>) {
     });
     AppendMenuW(menu, MF_STRING, ID_CTX_TRANSPARENT, s_trans.as_ptr());
 
+    let s_theme = to_wstring(if vi { "Giao diện sáng/tối" } else { "Dark Theme" });
+    AppendMenuW(
+        menu,
+        MF_STRING | if st.dark_mode { MF_CHECKED } else { MF_UNCHECKED },
+        ID_CTX_THEME_TOGGLE,
+        s_theme.as_ptr(),
+    );
+
     let s_ram = to_wstring(if vi {
         "Giải phóng RAM (Word / Excel / PowerPoint)"
     } else {
@@ -747,6 +802,12 @@ unsafe fn show_context_menu(hwnd: HWND, tab_idx: Option<usize>) {
         ID_CTX_TRIM_RAM => {
             trim_office_ram(st);
         }
+        ID_CTX_THEME_TOGGLE => {
+            st.theme_mode = if st.dark_mode { ThemeMode::Light } else { ThemeMode::Dark };
+            st.dark_mode = resolve_dark_mode(st.theme_mode);
+            save_settings(st);
+            InvalidateRect(hwnd, null_mut(), FALSE);
+        }
         ID_LANG_TOGGLE => {
             st.lang = if st.lang == Lang::Vi { Lang::En } else { Lang::Vi };
             save_settings(st);
@@ -760,7 +821,7 @@ unsafe fn show_context_menu(hwnd: HWND, tab_idx: Option<usize>) {
 
 unsafe fn show_tray_menu(hwnd: HWND) {
     let menu = CreatePopupMenu();
-    let s_status = to_wstring("OfficeTab_App (Running)");
+    let s_status = to_wstring("OfficeTab_App v1.0.3");
     let s_exit = to_wstring("Exit");
 
     AppendMenuW(menu, MF_STRING | MF_GRAYED, ID_TRAY_STATUS, s_status.as_ptr());
@@ -787,6 +848,29 @@ unsafe extern "system" fn tip_wnd_proc(
             0
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+unsafe fn close_tab_and_focus_next(st: &AppState, idx: usize) {
+    if idx >= st.tabs.len() {
+        return;
+    }
+    let target = st.tabs[idx].hwnd;
+    let next_hwnd = if st.tabs.len() > 1 {
+        if idx + 1 < st.tabs.len() {
+            Some(st.tabs[idx + 1].hwnd)
+        } else {
+            Some(st.tabs[idx - 1].hwnd)
+        }
+    } else {
+        None
+    };
+    close_tab(target);
+    if let Some(nh) = next_hwnd {
+        if IsWindow(nh) != 0 {
+            activate_tab(nh);
+            BringWindowToTop(nh);
+        }
     }
 }
 
@@ -927,7 +1011,7 @@ unsafe extern "system" fn wnd_proc(
                 if point_in_rect(trc, x, y) {
                     if let Some(crc) = close_btn_rect(trc) {
                         if point_in_rect(&crc, x, y) {
-                            close_tab(st.tabs[i].hwnd);
+                            close_tab_and_focus_next(st, i);
                             return 0;
                         }
                     }
@@ -968,7 +1052,7 @@ unsafe extern "system" fn wnd_proc(
             let rects = compute_tab_rects(width, st.tabs.len());
             for (i, trc) in rects.iter().enumerate() {
                 if point_in_rect(trc, x, y) {
-                    close_tab(st.tabs[i].hwnd);
+                    close_tab_and_focus_next(st, i);
                     break;
                 }
             }
@@ -1100,7 +1184,7 @@ fn main() {
             -12, 0, 0, 0, FW_SEMIBOLD, 0, 0, 0, 1, 0, 0, CLEARTYPE_QUALITY, 0, font_face.as_ptr(),
         );
 
-        let (saved_pos, saved_trans, saved_lang) = load_settings();
+        let (saved_pos, saved_trans, saved_lang, saved_theme) = load_settings();
 
         STATE = Some(AppState {
             hwnd_bar: hwnd,
@@ -1111,10 +1195,12 @@ fn main() {
             tab_orders: [Vec::new(), Vec::new(), Vec::new()],
             kind: None,
             active_office_hwnd: null_mut(),
+            last_active_hwnd: [null_mut(), null_mut(), null_mut()],
+            was_away: false,
             hover_tab: None,
             hover_close: None,
             visible: false,
-            dark_mode: is_system_dark_mode(),
+            dark_mode: resolve_dark_mode(saved_theme),
             pos_mode: saved_pos,
             pushed_hwnds: Vec::new(),
             drag_idx: None,
@@ -1125,6 +1211,7 @@ fn main() {
             transparent_mode: saved_trans,
             mouse_inside: false,
             lang: saved_lang,
+            theme_mode: saved_theme,
         });
         let init_alpha: u8 = if saved_trans { 128 } else { 255 };
         SetLayeredWindowAttributes(hwnd, 0, init_alpha, LWA_ALPHA);

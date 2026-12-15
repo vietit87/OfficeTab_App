@@ -227,6 +227,34 @@ pub unsafe fn is_system_dark_mode() -> bool {
     res == 0 && data == 0
 }
 
+pub unsafe fn is_office_dark_mode() -> Option<bool> {
+    let subkey = to_wstring("Software\\Microsoft\\Office\\16.0\\Common");
+    let val_name = to_wstring("UI Theme");
+    let mut hkey: isize = 0;
+    if RegOpenKeyExW(HKEY_CURRENT_USER, subkey.as_ptr(), 0, KEY_READ, &mut hkey) != 0 {
+        return None;
+    }
+    let mut data: DWORD = 0;
+    let mut size: DWORD = std::mem::size_of::<DWORD>() as DWORD;
+    let res = RegQueryValueExW(
+        hkey,
+        val_name.as_ptr(),
+        std::ptr::null_mut(),
+        std::ptr::null_mut(),
+        &mut data as *mut DWORD as *mut u8,
+        &mut size,
+    );
+    RegCloseKey(hkey);
+    if res != 0 {
+        return None;
+    }
+    match data {
+        3 | 4 => Some(true),        // Dark Gray / Black
+        0 | 5 | 7 => Some(false),   // Colorful / White
+        _ => None,                  // 6 = Use System Setting
+    }
+}
+
 extern "system" {
     pub fn GetModuleHandleW(lpModuleName: *const u16) -> HMODULE;
     pub fn CreateMutexW(lpMutexAttributes: *mut c_void, bInitialOwner: BOOL, lpName: *const u16) -> HANDLE;

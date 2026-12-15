@@ -238,7 +238,8 @@ fn match_rot_path(title: &str, rot_paths: &[String]) -> Option<String> {
     let mut clean_name = title.split(" • ").next().unwrap_or(title).trim();
     clean_name = clean_name.split(" [").next().unwrap_or(clean_name).trim();
     for p in rot_paths {
-        if let Some(fname) = p.rsplit(['\\', '/']).next() {
+        if let Some(fname_raw) = p.rsplit(['\\', '/']).next() {
+            let fname = fname_raw.replace("%20", " ");
             if fname.eq_ignore_ascii_case(clean_name) {
                 return Some(p.clone());
             }
